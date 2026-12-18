@@ -1,11 +1,17 @@
 # OrcaSlicer MCP
 
-![tests](https://github.com/ShreddyKrueger75/claude-orcaslicer-mcp/actions/workflows/ci.yml/badge.svg)
+![tests](https://github.com/kalkanozgur/claude-orcaslicer-mcp/actions/workflows/ci.yml/badge.svg)
 
 An MCP server that gives Claude (or any MCP client) the full FDM pipeline:
 **slice models headlessly with OrcaSlicer, manage presets, analyze G-code, and
 control your printer** over the local network — Klipper, OctoPrint, Prusa,
 Duet, Elegoo, or Bambu.
+
+> **Fork note:** this is a maintained fork of
+> [ShreddyKrueger75/claude-orcaslicer-mcp](https://github.com/ShreddyKrueger75/claude-orcaslicer-mcp)
+> (MIT). It adds support for **OrcaSlicer 2.5+**, which ships system presets only as
+> compiled `<vendor>.opc` caches: presets that inherit from them resolve again.
+> Türkçe: [README.tr.md](README.tr.md).
 
 Ask your assistant to *"slice this STL with my draft profile and tell me the
 print time"* or *"check on the print and show me the camera"* — and it can.
@@ -34,7 +40,7 @@ You:  Keep an eye on it.
 | `get_profile` | Read a preset with its full inheritance chain resolved |
 | `update_profile` | Edit a user preset (system presets are read-only) |
 | `gui_project_state` | Read what's open in the OrcaSlicer GUI — file + chosen presets/settings |
-| `slice_model` | STL/3MF/STEP → G-code via the OrcaSlicer CLI; presets default to the open GUI project; multi-filament, plate selection, skip-objects; returns time/filament/temp stats |
+| `slice_model` | STL/3MF/OBJ → G-code (STEP is refused: the CLI cannot load it; export 3MF/STL) via the OrcaSlicer CLI; presets default to the open GUI project; multi-filament, plate selection, skip-objects; returns time/filament/temp stats |
 | `analyze_gcode` | Parse Orca G-code: time, filament, layers, and the **actual commanded temps** (M109/M190) |
 | `printer_setup` | What printer we can talk to and what's still needed — run this first |
 | `configure_printer` | Point the server at a printer, verify it answers, save it |
@@ -108,11 +114,11 @@ which) isn't modelled yet — the list order is the extruder/slot order.
 ## Setup
 
 Requirements: Python 3.10+, [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer)
-(tested with 2.4.1), and — for printer control — a supported printer on your LAN.
+(tested with 2.4.1 and 2.5.4), and — for printer control — a supported printer on your LAN.
 
 ```bash
-git clone https://github.com/ShreddyKrueger75/claude-orcaslicer-mcp
-cd orcaslicer-mcp
+git clone https://github.com/kalkanozgur/claude-orcaslicer-mcp
+cd claude-orcaslicer-mcp
 uv venv --python 3.11 && uv pip install -e .
 claude mcp add orcaslicer -- "$(pwd)/.venv/bin/python" "$(pwd)/server.py"
 ```
@@ -182,6 +188,12 @@ the CLI's compatibility check — which compares the process/filament
 `compatible_printers` list against the **machine preset's `inherits` value** —
 by pinning both to the machine's nearest system ancestor. Verified against the
 OrcaSlicer 2.4.1 source (`src/OrcaSlicer.cpp`, ~line 2560).
+
+OrcaSlicer 2.5+ ships system presets only as compiled `<vendor>.opc` caches
+(`opc.py` reads them). The 2.5 CLI tries to load a named parent from system
+JSONs, so for presets whose system ancestor lives in a cache the flat config
+carries no `inherits` at all; the 2.5 compatibility check accepts that.
+Verified with OrcaSlicer 2.5.4 on Windows.
 
 ## Known limits
 
