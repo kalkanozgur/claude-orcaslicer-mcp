@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 — 2026-12-18 (fork: kalkanozgur/claude-orcaslicer-mcp)
+- **OrcaSlicer 2.5+ system presets:** new `opc.py` reads the compiled per-vendor preset caches (`<data_dir>/system/<vendor>.opc`, magic `ZCRO`, cache format 2) that replace the system JSONs. Header size and CRC32 are checked; an unreadable cache is skipped. Presets come back in OrcaSlicer's JSON text form, so `list_profiles`, `get_profile` and `slice_model` resolve user presets that inherit from system ones. Vendor JSONs beside a cache still win.
+- **Preset resolution:** `include` templates are layered between parent and own keys; a user preset's per-extruder `"nil"` slots now inherit the parent's value (as the GUI does) instead of reaching the CLI as `nil`.
+- **CLI configs on 2.5+:** when a preset's system ancestor comes from a `.opc` cache, the flattened JSON handed to the CLI drops `inherits` — a named parent made the 2.5 CLI look for system JSONs that are not there (`can not resolve preset … "system"`). JSON-based installs (2.4.x) keep the old `inherits` pinning.
+- **STEP is refused** with a clear message (the CLI cannot load it); slice a 3MF/STL export instead.
+- **GUI project:** `OrcaSlicer.conf` with its trailing `# MD5 checksum` line is read again; files are read as UTF-8.
+- Tests: `.opc` fixture built in memory (all value types, enums, nil inheritance, corrupt-cache rejection), a check against the real caches when present, STEP refusal.
+
 ## 0.4.0 — 2026-07-16
 - **Print monitoring:** new `watch_print` tool — a bounded poll (≤300s) that returns on a state change, a target state, or an error, with the progress moved during the wait. Follow a multi-day job without hand-writing status loops. Backend-agnostic; no backend changes.
 - **Slicing depth:** `slice_model` gains `filaments` (multi-material list), `filament_ids` (object→slot map, "1,2,1"), `plate` (slice one plate), and `skip_objects` ("3,5"). The singular `filament` parameter still works, and `presets_used` keeps a `filament` key for single-material prints alongside the new `filaments` list. `filament_ids` is bounds-checked against the number of filaments. Reuses the existing preset-inheritance resolver per filament. AMS slot mapping deferred.

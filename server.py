@@ -38,6 +38,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP, Image
 
 import backends
+import opc
 from backends import NotConfigured, Target, Unsupported
 
 _SYSTEM = platform.system()
@@ -64,8 +65,10 @@ mcp = FastMCP("orcaslicer")
 
 
 def _preset_index(kind: str) -> dict[str, Path]:
-    """Map preset name -> file path, user presets overriding system ones."""
-    idx: dict[str, Path] = {}
+    """Map preset name -> file path, user presets overriding system ones.
+    OrcaSlicer 2.5+ ships system presets only as <vendor>.opc caches; those
+    entries are opc.OpcPreset handles, JSON files beside them win."""
+    idx: dict[str, Path] = dict(opc.index(ORCA_DATA / "system", kind))
     bases = [ORCA_DATA / "system"] + sorted((ORCA_DATA / "user").glob("*"))
     for base in bases:
         if not base.is_dir():
@@ -92,7 +95,17 @@ def _resolve(name: str, kind: str, idx: dict[str, Path]) -> dict:
     merged: dict = {}
     for parent in [p.strip() for p in d.get("inherits", "").split(";") if p.strip()]:
         merged.update(_resolve(parent, kind, idx))
-    merged.update(d)
+    # "include" templates layer between the parent and the preset's own keys
+    for inc in d.get("include", []):
+        merged.update(_resolve(inc, kind, idx))
+    for k, v in d.items():
+        base = merged.get(k)
+        if isinstance(v, list) and "nil" in v and isinstance(base, list) and base:
+            # per-extruder "nil" = inherit that slot (Orca's apply_override)
+            v = [(base[i] if i < len(base) else base[0]) if x == "nil" else x
+                 for i, x in enumerate(v)]
+        merged[k] = v
+    merged.pop("include", None)  # already layered in; a flat config has none
     return merged
 
 
@@ -175,7 +188,9 @@ def _gui_project() -> dict | None:
     if not conf.is_file():
         return None
     try:
-        backup = json.loads(conf.read_text()).get("app", {}).get("last_backup_path")
+        # Orca appends "# MD5 checksum ..." after the JSON; raw_decode ignores trailing text
+        text = conf.read_text(encoding="utf-8")
+        backup = json.JSONDecoder().raw_decode(text)[0].get("app", {}).get("last_backup_path")
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return None
     if not backup:
@@ -185,7 +200,7 @@ def _gui_project() -> dict | None:
         p = Path(backup) / cand
         if p.is_file():
             try:
-                cfg = json.loads(p.read_text())
+                cfg = json.loads(p.read_text(encoding="utf-8"))
                 break
             except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                 continue  # GUI may be mid-write; treat as no project
@@ -196,7 +211,7 @@ def _gui_project() -> dict | None:
     if isinstance(filaments, str):  # single-filament projects store a string
         filaments = [filaments]
     return {
-        "origin_file": origin.read_text().strip() if origin.is_file() else None,
+        "origin_file": origin.read_text(encoding="utf-8").strip() if origin.is_file() else None,
         "printer": cfg.get("printer_settings_id"),
         "process": cfg.get("print_settings_id"),
         "filaments": filaments,
@@ -233,14 +248,20 @@ def _write_cli_config(name: str, kind: str, workdir: Path,
 
     The CLI's compatibility check compares the process/filament
     `compatible_printers` list against the machine preset's `inherits` value,
-    so we pin both to the machine's system ancestor name.
+    so we pin both to the machine's system ancestor name (2.4.x). When that
+    ancestor comes from a 2.5+ .opc cache, `inherits` is dropped instead.
     """
     idx = _preset_index(kind)
     d = _resolve(name, kind, idx)
     d["type"] = kind
-    if kind == "machine":
-        d["inherits"] = _system_ancestor(name, idx)
-    else:
+    ancestor = _system_ancestor(name, idx)
+    if isinstance(idx.get(ancestor), opc.OpcPreset):
+        # 2.5+ CLI resolves a named parent from system/ JSONs, which a
+        # .opc-only install lacks; the config is fully flattened anyway.
+        d.pop("inherits", None)
+    elif kind == "machine":
+        d["inherits"] = ancestor
+    if kind != "machine":
         d.pop("compatible_printers_condition", None)
         d.pop("compatible_prints", None)
         d.pop("compatible_prints_condition", None)
@@ -319,7 +340,7 @@ def slice_model(
     orient: bool = False,
     bed_type: str | None = None,
 ) -> dict:
-    """Slice an STL/3MF/STEP file to G-code headlessly using named OrcaSlicer
+    """Slice an STL/3MF/OBJ file to G-code headlessly using named OrcaSlicer
     presets (see list_profiles). Any preset or bed_type left unset defaults to
     the project currently open in the OrcaSlicer GUI (see gui_project_state) —
     the user's on-screen choices win over guesses. Returns G-code path(s) plus
@@ -335,6 +356,10 @@ def slice_model(
     model = Path(model_path).expanduser()
     if not model.is_file():
         raise ValueError(f"Model not found: {model}")
+    if model.suffix.lower() in (".step", ".stp"):
+        # Orca CLI 2.5.4 rejects STEP input; only the GUI imports it
+        raise ValueError(f"STEP is not sliceable headlessly: {model.name}. "
+                         "Export the part as 3MF or STL from CAD and slice that.")
 
     gui = _gui_project() or {}
     if filament and not filaments:

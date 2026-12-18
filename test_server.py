@@ -453,6 +453,24 @@ def test_unknown_host_is_refused_not_guessed():
          server._orca_targets) = saved
 
 
+def test_gui_project_reads_conf_with_md5_trailer():
+    tmp = Path(tempfile.mkdtemp())
+    backup = tmp / "00_07_52#1#42"
+    backup.mkdir()
+    (backup / "_temp_1.config").write_text(json.dumps(
+        {"print_settings_id": "P", "enable_support": "1"}))
+    (tmp / "OrcaSlicer.conf").write_text(
+        json.dumps({"app": {"last_backup_path": str(backup)}})
+        + "\n# MD5 checksum 30A71C5237123ED3B4E479D963BB733B\n")
+    saved = server.ORCA_DATA
+    server.ORCA_DATA = tmp
+    try:
+        state = server._gui_project()
+        assert state and state["process"] == "P", state
+    finally:
+        server.ORCA_DATA = saved
+
+
 def test_multiple_orca_printers_refuses_to_guess():
     saved = (server._orca_targets, server._gui_project)
     server._orca_targets = lambda: [Target("elegoo", "10.0.0.1", source="a"),
@@ -803,6 +821,114 @@ def test_fdm_unknown_topic_refused():
             pass
         else:
             raise AssertionError(f"doc {bad!r} was not refused")
+
+
+# ---------------------------------------------------------------- .opc caches
+
+
+def _opc_bytes(process, machine, keys, enums=("",)):
+    """Build a minimal <vendor>.opc (OrcaSlicer CACHE_VERSION 2) in memory.
+    process/machine: [(name, inherits, {key: raw value bytes})]."""
+    import struct, zlib
+    S = lambda t: struct.pack("<Q", len(t.encode())) + t.encode()
+    names = [k for k, _ in keys]
+    body = struct.pack("<I", 2) + S("Test") + S("1.0.0")
+    body += struct.pack("<Q", len(keys)) + b"".join(S(k) for k in names)
+    body += struct.pack("<Q", len(keys)) + b"".join(struct.pack("<H", t) for _, t in keys)
+    body += struct.pack("<Q", len(enums)) + b"".join(S(e) for e in enums)
+    # one vendor, one printer model with one variant
+    body += struct.pack("<Q", 1) + S("Test") + b"".join(S(x) for x in ("Test", "", "1.0.0", "", ""))
+    body += struct.pack("<Q", 1) + S("m") + S("M") + S("") + b"\x00" + S("")
+    body += struct.pack("<Q", 1) + S("0.4") + struct.pack("<QQ", 0, 0) + b"".join(S("") for _ in range(9))
+    body += struct.pack("<QQ", 0, 0)
+    for entries in (process, [], machine):
+        body += struct.pack("<I", len(entries))
+        for name, inherits, opts in entries:
+            body += S(name) + S("x.json") + struct.pack("<I", len(opts))
+            for k, raw in opts.items():
+                body += struct.pack("<H", names.index(k)) + raw
+            body += S(inherits) + struct.pack("<Q", 0) + S("") + S("true") + S("") + S("") + struct.pack("<Q", 0)
+    body += struct.pack("<Q", 0)
+    return struct.pack("<IIQI", 0x4F52435A, 2, len(body), zlib.crc32(body)) + body
+
+
+def test_opc_fixture_resolves_with_user_presets():
+    import struct
+    import opc
+    F, FS, PCT, STR, BOOL, PTS, FOP, ENUM, ENUMS = 1, 1 | 0x4000, 4, 3, 8, 6 | 0x4000, 5, 9, 9 | 0x4000
+    keys = [("layer_height", F), ("inner_wall_speed", FS), ("sparse_infill_density", PCT),
+            ("machine_start_gcode", STR), ("enable_support", BOOL), ("printable_area", PTS),
+            ("initial_layer_line_width", FOP), ("seam_position", ENUM), ("bed_type_list", ENUMS)]
+    d = lambda *v: struct.pack("<Q", len(v)) + b"".join(struct.pack("<d", x) for x in v)
+    process = [("base", "", {"layer_height": struct.pack("<d", 0.2),
+                             "inner_wall_speed": d(300, 600),
+                             "sparse_infill_density": struct.pack("<d", 15),
+                             "initial_layer_line_width": struct.pack("<d?", 50, True),
+                             "seam_position": struct.pack("<IH", 1, 1),
+                             "bed_type_list": struct.pack("<IHHi", 2, 2, 0, 7)}),
+               ("Std @Test", "base", {"enable_support": b"\x01"})]
+    machine = [("Test Printer", "", {"machine_start_gcode": struct.pack("<Q", 4) + b"G28\n",
+                                     "printable_area": struct.pack("<Qdddd", 2, 0, 0, 270.5, 0)})]
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "system").mkdir()
+    (tmp / "system" / "Test.opc").write_bytes(
+        _opc_bytes(process, machine, keys, ("", "nearest", "Textured PEI Plate")))
+    user = tmp / "user" / "default" / "process"
+    user.mkdir(parents=True)
+    (user / "mine.json").write_text(json.dumps(
+        {"name": "Mine", "inherits": "Std @Test", "inner_wall_speed": ["350", "nil"]}))
+    # a corrupt cache is skipped, not fatal
+    bad = bytearray(_opc_bytes(process, [], keys))
+    bad[-1] ^= 0xFF
+    (tmp / "system" / "Bad.opc").write_bytes(bytes(bad))
+    saved = server.ORCA_DATA
+    server.ORCA_DATA = tmp
+    try:
+        p = server._resolve("Mine", "process", server._preset_index("process"))
+        assert p["layer_height"] == "0.2" and p["enable_support"] == "1", p
+        assert p["inner_wall_speed"] == ["350", "600"], p   # nil slot inherited
+        assert p["sparse_infill_density"] == "15%", p
+        assert p["initial_layer_line_width"] == "50%", p
+        assert p["seam_position"] == "nearest", p
+        assert p["bed_type_list"] == ["Textured PEI Plate", "7"], p
+        midx = server._preset_index("machine")
+        m = server._resolve("Test Printer", "machine", midx)
+        assert m["machine_start_gcode"] == "G28\n" and m["printable_area"] == ["0x0", "270.5x0"], m
+        assert server.list_profiles("machine")["machine"] == [
+            {"name": "Test Printer", "source": "system"}]
+        out = server._write_cli_config("Test Printer", "machine", tmp)
+        assert "inherits" not in json.loads(out.read_text())
+        try:
+            opc._decode(bytes(bad))
+            raise AssertionError("corrupt cache accepted")
+        except opc.OpcError:
+            pass
+    finally:
+        server.ORCA_DATA = saved
+
+
+def test_opc_real_system_caches():
+    files = sorted((server.ORCA_DATA / "system").glob("*.opc"))
+    if not files:
+        print("  (skipped: no OrcaSlicer 2.5+ .opc caches on this machine)")
+        return
+    import opc
+    for f in files:
+        data = opc.load(f)  # raises on any decode error
+        assert set(data) == set(opc.KINDS), f
+        for m in data["machine"].values():
+            if m.get("instantiation") == "true" and "nozzle_diameter" in m:
+                assert isinstance(m["nozzle_diameter"], list), (f, m["name"])
+
+
+def test_step_is_refused_clearly():
+    tmp = Path(tempfile.mkdtemp()) / "part.step"
+    tmp.write_text("ISO-10303-21;")
+    try:
+        server.slice_model(str(tmp), printer="p", process="q", filament="f")
+        raise AssertionError("STEP was accepted")
+    except ValueError as e:
+        assert "3MF or STL" in str(e), e
 
 
 if __name__ == "__main__":
