@@ -1,6 +1,6 @@
 [project]
 name = "orcaslicer-mcp"
-version = "0.5.0"
+version = "0.5.1"
 description = "MCP server for OrcaSlicer: headless slicing, profile management, G-code analysis, and printer control (Klipper/Moonraker, OctoPrint, PrusaLink, Duet, Elegoo, Bambu)"
 requires-python = ">=3.10"
 dependencies = [
