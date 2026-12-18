@@ -259,6 +259,14 @@ def _write_cli_config(name: str, kind: str, workdir: Path,
         # 2.5+ CLI resolves a named parent from system/ JSONs, which a
         # .opc-only install lacks; the config is fully flattened anyway.
         d.pop("inherits", None)
+        # .opc entries carry no "from"; the CLI rejects a config without one
+        if not d.get("from"):
+            d["from"] = "User"
+        # shortcut: Orca fills keys a preset chain omits from print_config_def
+        # defaults, which we do not have. Only extruder_type is known to crash
+        # the 2.5.4 CLI (0xC0000005) when absent; add others if they surface.
+        if kind == "machine" and "extruder_type" not in d:
+            d["extruder_type"] = ["Direct Drive"] * len(d.get("nozzle_diameter") or [0])
     elif kind == "machine":
         d["inherits"] = ancestor
     if kind != "machine":

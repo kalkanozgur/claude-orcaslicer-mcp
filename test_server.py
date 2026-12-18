@@ -896,8 +896,15 @@ def test_opc_fixture_resolves_with_user_presets():
         assert m["machine_start_gcode"] == "G28\n" and m["printable_area"] == ["0x0", "270.5x0"], m
         assert server.list_profiles("machine")["machine"] == [
             {"name": "Test Printer", "source": "system"}]
-        out = server._write_cli_config("Test Printer", "machine", tmp)
-        assert "inherits" not in json.loads(out.read_text())
+        out = json.loads(server._write_cli_config("Test Printer", "machine", tmp).read_text())
+        assert "inherits" not in out
+        # .opc presets have no "from" (CLI: "from  unsupported") and a chain
+        # without extruder_type crashes the 2.5.4 CLI
+        assert out["from"] == "User", out
+        assert out["extruder_type"] == ["Direct Drive"], out
+        proc = json.loads(server._write_cli_config("Std @Test", "process", tmp,
+                                                   "Test Printer").read_text())
+        assert proc["from"] == "User" and proc["compatible_printers"] == ["Test Printer"], proc
         try:
             opc._decode(bytes(bad))
             raise AssertionError("corrupt cache accepted")

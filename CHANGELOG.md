@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.1 — 2026-12-18
+- **2.5 CLI configs from `.opc` presets:** a system process/filament preset was written without `from` (CLI: `from  unsupported`); it is now `User`. A machine chain that never sets `extruder_type` (Snapmaker U1) is given OrcaSlicer's default `Direct Drive` per extruder — without it `orca-slicer.exe` 2.5.4 crashed (0xC0000005, no output).
+
 ## 0.5.0 — 2026-12-18 (fork: kalkanozgur/claude-orcaslicer-mcp)
 - **OrcaSlicer 2.5+ system presets:** new `opc.py` reads the compiled per-vendor preset caches (`<data_dir>/system/<vendor>.opc`, magic `ZCRO`, cache format 2) that replace the system JSONs. Header size and CRC32 are checked; an unreadable cache is skipped. Presets come back in OrcaSlicer's JSON text form, so `list_profiles`, `get_profile` and `slice_model` resolve user presets that inherit from system ones. Vendor JSONs beside a cache still win.
 - **Preset resolution:** `include` templates are layered between parent and own keys; a user preset's per-extruder `"nil"` slots now inherit the parent's value (as the GUI does) instead of reaching the CLI as `nil`.
